@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""
+pdf_processor_pro_v2.py
+Enterprise-grade PDF manipulation tool.
+Enhanced Mode 4: Multiple Sources -> Multiple Subset Files.
+"""
+
 import os
 import sys
 import re
@@ -6,7 +12,7 @@ import shlex
 from pathlib import Path
 from pypdf import PdfReader, PdfWriter
 
-# --- CORE LOGIC FUNCTIONS ---
+# --- UTILITIES & VALIDATION ---
 
 def parse_ranges(range_str):
     """Parse '5-10,15,20-25' into [(5,10), (15,15), (20,25)]."""
@@ -35,126 +41,169 @@ def parse_ranges(range_str):
         ranges.append((start, end))
     return ranges
 
-def extract_pages(reader, start, end):
-    return [reader.pages[i] for i in range(start - 1, end)]
-
-# --- OPERATION FUNCTIONS ---
-
-def merge_multiple_files(file_paths, output_dir, output_name):
-    writer = PdfWriter()
-    total_pages = 0
-    for path in file_paths:
-        if not os.path.isfile(path): continue
-        reader = PdfReader(path)
-        for page in reader.pages:
-            writer.add_page(page)
-            total_pages += 1
-
-    out_name = output_name or "combined_result.pdf"
-    if not out_name.lower().endswith(".pdf"): out_name += ".pdf"
-    out_path = os.path.join(output_dir, out_name)
-    with open(out_path, "wb") as f:
-        writer.write(f)
-    print(f"  Successfully merged into {out_path} ({total_pages} total pages)")
-
-def create_cross_pdf_subset(registered_files, sequence_str, output_dir, output_name):
-    """
-    registered_files: Dict { 'A': {'path': '...', 'offset': 0}, ... }
-    sequence_str: String "A:1-5, B:10, A:20-25"
-    """
-    writer = PdfWriter()
-    total_pages = 0
-    
-    # Split sequence by comma, but ignore commas inside range strings (if any)
-    # Example: "A:1-5, 10, B:2-3" -> this is tricky. 
-    # Better to split by the pattern 'Alias:'
-    
-    # We use a regex to find all occurrences of 'Alias:Ranges'
-    # This allows users to enter: "A:1-5, 10; B:2-4; A:15" 
-    # using semicolon as a clear separator for different files
-    steps = [s.strip() for s in sequence_str.split(";") if s.strip()]
-    
-    for step in steps:
-        if ":" not in step:
-            print(f"  Warning: Invalid step format '{step}'. Use Alias:Range (e.g., A:1-5)")
-            continue
-        
-        alias, range_part = step.split(":", 1)
-        alias = alias.strip()
-        
-        if alias not in registered_files:
-            print(f"  Warning: Alias '{alias}' not registered. Skipping.")
-            continue
-            
-        file_info = registered_files[alias]
-        reader = PdfReader(file_info['path'])
-        offset = file_info['offset']
-        
-        try:
-            user_ranges = parse_ranges(range_part)
-            for start, end in user_ranges:
-                # Apply the offset for printed page mode
-                pdf_start = start + offset
-                pdf_end = end + offset
-                
-                # Bound check
-                if pdf_start < 1 or pdf_end > len(reader.pages):
-                    print(f"  Error: Range {start}-{end} for {alias} is out of bounds.")
-                    continue
-                
-                for page in extract_pages(reader, pdf_start, pdf_end):
-                    writer.add_page(page)
-                    total_pages += 1
-        except Exception as e:
-            print(f"  Error processing range '{range_part}' for {alias}: {e}")
-
-    out_name = output_name or "cross_subset_result.pdf"
-    if not out_name.lower().endswith(".pdf"): out_name += ".pdf"
-    out_path = os.path.join(output_dir, out_name)
-    with open(out_path, "wb") as f:
-        writer.write(f)
-    print(f"  Successfully created sequence PDF: {out_path} ({total_pages} pages)")
-
-# --- INTERACTIVE UI ---
-
 def get_paths_interactively():
+    """Safe path collection using shlex for bulk drag-and-drop."""
     paths = []
     print("\n--- File Input ---")
-    print("Drag and drop PDF files (one or many). Type 'done' or press Enter when finished.")
+    print("Drag and drop your PDF files. Type 'done' or press Enter to finish.")
+    
     while True:
-        raw_input = input(f"Input paths (Count: {len(paths)}): ").strip()
-        if raw_input.lower() == 'done' or not raw_input: break
+        raw_input = input(f"Input paths (Current count: {len(paths)}): ").strip()
+        if raw_input.lower() == 'done' or not raw_input:
+            break
         try:
             split_paths = shlex.split(raw_input)
             for p in split_paths:
-                p = p.strip().strip('"').strip("'")
-                if os.path.isfile(p):
-                    paths.append(p)
-                    print(f"  Added: {os.path.basename(p)}")
+                clean_path = Path(p.strip().strip('"').strip("'")).resolve()
+                if clean_path.is_file() and clean_path.suffix.lower() == '.pdf':
+                    paths.append(clean_path)
+                    print(f"  [OK] Added: {clean_path.name}")
                 else:
-                    print(f"  Invalid path skipped: {p}")
+                    print(f"  [SKIP] Invalid PDF file: {p}")
         except ValueError as e:
-            print(f"  Parsing error: {e}")
+            print(f"  [ERROR] Parsing failure: {e}")
     return paths
 
+# --- ENGINE CORE ---
+
+class PDFEngine:
+    @staticmethod
+    def sanitize_filename(filename):
+        """Prevent path traversal attacks."""
+        if not filename:
+            return "output_result.pdf"
+        name = os.path.basename(filename)
+        if not name.lower().endswith(".pdf"):
+            name += ".pdf"
+        return name
+
+    @staticmethod
+    def extract_pages(reader, start, end):
+        """Safely extract a range of pages."""
+        return [reader.pages[i] for i in range(start - 1, end)]
+
+    @classmethod
+    def merge_full_files(cls, file_paths, output_dir, output_name):
+        writer = PdfWriter()
+        total_pages = 0
+        for path in file_paths:
+            try:
+                print(f"  Processing {path.name}...")
+                reader = PdfReader(path)
+                for page in reader.pages:
+                    writer.add_page(page)
+                    total_pages += 1
+            except Exception as e:
+                print(f"  [ERROR] Failed to read {path.name}: {e}. Skipping.")
+
+        out_path = Path(output_dir) / cls.sanitize_filename(output_name)
+        with open(out_path, "wb") as f:
+            writer.write(f)
+        print(f"\nSuccessfully merged {total_pages} pages into: {out_path}")
+
+    @classmethod
+    def process_batch_subsets(cls, library, subset_configs, output_dir):
+        """
+        Processes multiple subset definitions into multiple files.
+        subset_configs: [{'name': 'Sub1', 'seq': 'A:1-2; B:3-4'}, ...]
+        """
+        # 1. Batch Manifest Generation
+        all_manifests = [] # List of (filename, [page_objects])
+        
+        print("\n--- Generating Batch Manifest ---")
+        for i, config in enumerate(subset_configs):
+            subset_name = config['name'] or f"Subset_{i+1}"
+            filename = config['filename'] or f"{subset_name}.pdf"
+            safe_filename = cls.sanitize_filename(filename)
+            
+            current_subset_pages = []
+            segments = [s.strip() for s in re.split(r'[;\n]+', config['seq']) if s.strip()]
+            
+            print(f"\n Planning [{subset_name}] -> {safe_filename}:")
+            for segment in segments:
+                if ":" not in segment:
+                    print(f"  [!] Skipping invalid segment: {segment}")
+                    continue
+                
+                alias, range_part = segment.split(":", 1)
+                alias = alias.strip()
+                
+                if alias not in library:
+                    print(f"  [!] Alias '{alias}' not found. Skipping.")
+                    continue
+                
+                try:
+                    user_ranges = parse_ranges(range_part)
+                    lib_item = library[alias]
+                    reader = lib_item['reader']
+                    offset = lib_item['offset']
+                    
+                    for start, end in user_ranges:
+                        p_start, p_end = start + offset, end + offset
+                        if p_start < 1 or p_end > len(reader.pages):
+                            print(f"  [!] {alias}: Range {start}-{end} out of bounds. Skipping.")
+                            continue
+                        
+                        current_subset_pages.append({'reader': reader, 'start': p_start, 'end': p_end, 'alias': alias})
+                        print(f"    + {alias} (pages {start}-{end})")
+                except Exception as e:
+                    print(f"  [!] Error in {alias} range: {e}")
+            
+            all_manifests.append({'filename': safe_filename, 'pages': current_subset_pages})
+
+        if not all_manifests:
+            print("\nNo valid subset data found. Aborting.")
+            return
+
+        print("\n" + "="*30)
+        print(f"BATCH SUMMARY: {len(all_manifests)} files to be created.")
+        print("="*30)
+        confirm = input("Proceed with batch writing? (y/n): ").strip().lower()
+        if confirm != 'y':
+            print("Operation cancelled.")
+            return
+
+        # 2. Batch Execution
+        for item in all_manifests:
+            try:
+                print(f"Writing {item['filename']}...")
+                writer = PdfWriter()
+                page_count = 0
+                for page_info in item['pages']:
+                    for page in cls.extract_pages(page_info['reader'], page_info['start'], page_info['end']):
+                        writer.add_page(page)
+                        page_count += 1
+                
+                out_path = Path(output_dir) / item['filename']
+                with open(out_path, "wb") as f:
+                    writer.write(f)
+                print(f"  [DONE] Saved {page_count} pages.")
+            except Exception as e:
+                print(f"  [ERROR] Critical failure writing {item['filename']}: {e}")
+
+# --- INTERACTIVE INTERFACE ---
+
 def run_interactive():
-    print("\n--- PDF Processor Mode Selection ---")
-    print("[1] Split one PDF (separate files or merged ranges)")
+    print("\n========================================")
+    print("   PRO PDF PROCESSOR - ENTERPRISE v2.0  ")
+    print("========================================")
+    print("[1] Split one PDF")
     print("[2] Merge multiple PDFs (Full files)")
-    print("[3] Merge entire folder (All PDFs)")
-    print("[4] Create Custom Sequence Subset from multiple PDFs")
+    print("[3] Merge entire folder")
+    print("[4] Advanced Batch Cross-PDF Subsets")
     
-    choice = input("Select mode (1-4): ").strip()
+    choice = input("\nSelect mode (1-4): ").strip()
 
     if choice == '1':
-        pdf_path = input("Drag & Drop the PDF file: ").strip().strip('"').strip("'")
-        page_mode = input("Are ranges PDF page numbers or printed numbers? [pdf/printed]: ").strip().lower()
+        pdf_path = Path(input("Drag & Drop PDF file: ").strip().strip('"').strip("'")).resolve()
+        if not pdf_path.is_file(): sys.exit("Invalid file.")
+        page_mode = input("Ranges PDF or printed? [pdf/printed]: ").strip().lower()
         offset = 0
         if page_mode == "printed":
-            anchor_pdf = int(input("  PDF page number of reference page: ").strip())
-            anchor_printed = int(input("  Printed page number of same page: ").strip())
-            offset = anchor_pdf - anchor_printed
-        range_str = input("Page range(s) to extract (e.g. 5-10,15): ").strip()
+            try:
+                offset = int(input("  PDF page of reference: ")) - int(input("  Printed page of same page: "))
+            except ValueError: print("  Using offset 0.")
+        range_str = input("Ranges (e.g. 1-5, 10): ").strip()
         sub_mode = input("Sub-mode: 'separate' or 'merge_ranges'? ").strip().lower()
         return {"mode": sub_mode, "pdf_path": pdf_path, "range_str": range_str, "offset": offset}
 
@@ -164,97 +213,93 @@ def run_interactive():
         return {"mode": "merge_files", "pdf_paths": pdf_paths}
 
     elif choice == '3':
-        folder_path = input("Drag & Drop the folder: ").strip().strip('"').strip("'")
-        if not os.path.isdir(folder_path): sys.exit("Invalid directory.")
-        pdf_paths = sorted([str(f) for f in Path(folder_path).glob("*.pdf")])
+        folder_path = Path(input("Drag & Drop folder: ").strip().strip('"').strip("'")).resolve()
+        if not folder_path.is_dir(): sys.exit("Invalid directory.")
+        pdf_paths = sorted(list(folder_path.glob("*.pdf")))
         return {"mode": "merge_folder", "pdf_paths": pdf_paths}
 
     elif choice == '4':
-        registered_files = {}
-        print("\n--- Phase 1: File Registration ---")
-        print("Register your files with a short alias (e.g., A, B, C).")
-        while True:
-            path = input("\nDrag & Drop PDF (or leave blank to finish): ").strip().strip('"').strip("'")
-            if not path: break
-            if not os.path.isfile(path):
-                print("Invalid file. Try again.")
-                continue
-            
-            alias = input(f"  Enter alias for this file (e.g. 'A'): ").strip()
-            if not alias: alias = "Unknown"
-            
-            # Page mode for this specific file
-            page_mode = input(f"  Is this file using printed page numbers? [y/n]: ").strip().lower()
+        pdf_paths = get_paths_interactively()
+        if not pdf_paths: sys.exit("No files provided.")
+        
+        file_library = {}
+        print("\n--- Building Cached Library ---")
+        for i, path in enumerate(pdf_paths):
+            alias = chr(65 + i) if i < 26 else f"F{i+1}"
+            print(f"\nConfiguring [{alias}]: {path.name}")
+            mode = input(f"  Mode for {alias}? [pdf/printed]: ").strip().lower()
             offset = 0
-            if page_mode == 'y':
+            if mode == "printed":
                 try:
-                    a_pdf = int(input(f"    PDF page number of reference page in {alias}: ").strip())
-                    a_pri = int(input(f"    Printed page number of same page in {alias}: ").strip())
-                    offset = a_pdf - a_pri
-                except ValueError:
-                    print("    Invalid numbers. Defaulting to PDF page numbers (offset 0).")
+                    offset = int(input(f"    PDF page of reference: ")) - int(input(f"    Printed page of same page: "))
+                except ValueError: print("    Defaulting to offset 0.")
+            file_library[alias] = {'path': path, 'offset': offset, 'reader': PdfReader(path)}
+        
+        # Collect multiple subset definitions
+        subset_configs = []
+        print("\n--- Define your Subsets ---")
+        print("You can define multiple output files. Type 'done' when finished.")
+        
+        while True:
+            print(f"\nSubset #{len(subset_configs) + 1}:")
+            name = input("  Name for this subset (e.g., 'Introduction' or leave blank): ").strip()
+            seq = input("  Sequence (e.g., 'A:1-5; B:10-20; A:30'): ").strip()
+            if not seq:
+                print("  [!] Sequence cannot be empty. Skipping this subset.")
+                continue
+            fname = input("  Output filename (leave blank for default): ").strip()
             
-            registered_files[alias] = {'path': path, 'offset': offset}
-            print(f"  Registered {alias} -> {os.path.basename(path)}")
+            subset_configs.append({'name': name, 'seq': seq, 'filename': fname})
+            
+            cont = input("\nAdd another subset? (y/n): ").strip().lower()
+            if cont != 'y':
+                break
+                
+        return {"mode": "cross_subset_batch", "library": file_library, "subsets": subset_configs}
 
-        if not registered_files: sys.exit("No files registered.")
-        
-        print("\n--- Phase 2: Sequencing ---")
-        print("Enter the sequence using the format: Alias:Range ; Alias:Range")
-        print("Example: A:1-5, 10 ; B:22-30 ; A:15 ; C:1-2")
-        print("Use a SEMICOLON (;) to separate different files.")
-        sequence_str = input("Sequence: ").strip()
-        
-        return {"mode": "cross_subset", "registered_files": registered_files, "sequence_str": sequence_str}
-
-    else:
-        sys.exit("Invalid selection.")
+    sys.exit("Invalid selection.")
 
 def main():
-    config = run_interactive()
-    output_name = input("Output filename (leave blank for default): ").strip() or None
-    out_dir_input = input("Output folder (leave blank for current directory): ").strip() or "."
-    os.makedirs(out_dir_input, exist_ok=True)
-
     try:
-        if config["mode"] in ("merge_files", "merge_folder"):
-            merge_multiple_files(config["pdf_paths"], out_dir_input, output_name)
+        config = run_interactive()
+        out_dir_input = Path(input("\nOutput folder (blank for current): ").strip() or ".").resolve()
+        out_dir_input.mkdir(parents=True, exist_ok=True)
+        engine = PDFEngine()
 
-        elif config["mode"] == "cross_subset":
-            create_cross_pdf_subset(config["registered_files"], config["sequence_str"], out_dir_input, output_name)
+        if config["mode"] in ("merge_files", "merge_folder"):
+            output_name = input("Output filename (blank for default): ").strip()
+            engine.merge_full_files(config["pdf_paths"], out_dir_input, output_name)
+
+        elif config["mode"] == "cross_subset_batch":
+            engine.process_batch_subsets(config["library"], config["subsets"], out_dir_input)
 
         elif config["mode"] in ("separate", "merge_ranges"):
             pdf_path = config["pdf_path"]
             reader = PdfReader(pdf_path)
             user_ranges = parse_ranges(config["range_str"])
-            pdf_ranges = [(s + config["offset"], e + config["offset"]) for s, e in user_ranges]
             
-            max_p = len(reader.pages)
-            for s, e in pdf_ranges:
-                if s < 1 or e > max_p:
-                    raise ValueError(f"Range {s}-{e} out of bounds ({max_p} pages).")
-
             if config["mode"] == "separate":
-                base = os.path.splitext(os.path.basename(pdf_path))[0]
-                for (s, e), (os_s, os_e) in zip(pdf_ranges, user_ranges):
-                    writer = PdfWriter()
-                    for page in extract_pages(reader, s, e): writer.add_page(page)
-                    label = f"{os_s}-{os_e}" if os_s != os_e else f"{os_s}"
-                    out_p = os.path.join(out_dir_input, f"{base}_{label}.pdf")
-                    with open(out_p, "wb") as f: writer.write(f)
-                    print(f"  wrote {out_p}")
+                base_name = pdf_path.stem
+                for (s, e), (us, ue) in zip([(rs + config["offset"], re + config["offset"]) for rs, re in user_ranges], user_ranges):
+                    try:
+                        writer = PdfWriter()
+                        for page in engine.extract_pages(reader, s, e): writer.add_page(page)
+                        label = f"{us}-{ue}" if us != ue else f"{us}"
+                        with open(out_dir_input / f"{base_name}_{label}.pdf", "wb") as f: writer.write(f)
+                    except Exception as e: print(f"  [ERROR] Range {us}-{ue} failed: {e}")
             else:
+                output_name = input("Output filename (blank for default): ").strip()
                 writer = PdfWriter()
-                for s, e in pdf_ranges:
-                    for page in extract_pages(reader, s, e): writer.add_page(page)
-                out_n = output_name or "merged_subset.pdf"
-                if not out_n.lower().endswith(".pdf"): out_n += ".pdf"
-                out_p = os.path.join(out_dir_input, out_n)
-                with open(out_p, "wb") as f: writer.write(f)
-                print(f"  wrote {out_p}")
+                for rs, re in user_ranges:
+                    try:
+                        for page in engine.extract_pages(reader, rs + config["offset"], re + config["offset"]):
+                            writer.add_page(page)
+                    except Exception as e: print(f"  [ERROR] Range {rs}-{re} failed: {e}")
+                with open(out_dir_input / engine.sanitize_filename(output_name), "wb") as f:
+                    writer.write(f)
 
     except Exception as e:
-        print(f"Error: {e}")
+        print(f"\n[CRITICAL SYSTEM ERROR]: {e}")
 
 if __name__ == "__main__":
     main()
