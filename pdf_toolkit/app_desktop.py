@@ -20,6 +20,16 @@ if str(CURRENT_DIR) not in sys.path:
 
 from pdf_engine import PDFEngine, SubsetConfig, parse_ranges, natural_sort_key
 
+# --- OPTIONAL DRAG & DROP SUPPORT (tkinterdnd2) ---
+try:
+    from tkinterdnd2 import TkinterDnD, DND_FILES
+    HAS_DND = True
+    BaseAppClass = TkinterDnD.Tk
+except Exception:
+    HAS_DND = False
+    DND_FILES = None
+    BaseAppClass = tk.Tk
+
 # --- MODERN DARK THEME PALETTE ---
 COLOR_BG = "#0f111a"          # Deep Slate Canvas
 COLOR_CARD = "#171926"        # Surface Card
@@ -31,7 +41,7 @@ COLOR_ACCENT_HOVER = "#4f46e5"# Darker Indigo
 COLOR_SUCCESS = "#10b981"     # Emerald Green
 COLOR_ERROR = "#ef4444"       # Red
 
-class ModernPDFApp(tk.Tk):
+class ModernPDFApp(BaseAppClass):
     def __init__(self):
         super().__init__()
         self.title("PDF Studio Pro - Desktop")
@@ -65,6 +75,7 @@ class ModernPDFApp(tk.Tk):
 
         self._setup_styles()
         self._build_ui()
+        self._setup_dnd()
 
     def _setup_styles(self):
         self.style = ttk.Style(self)
@@ -169,15 +180,18 @@ class ModernPDFApp(tk.Tk):
         f.pack(fill="both", expand=True)
 
         # File Chooser Box
-        card1 = tk.Frame(f, bg=COLOR_CARD, padx=16, pady=14, relief="flat")
-        card1.pack(fill="x", pady=(0, 12))
+        self.card1 = tk.Frame(f, bg=COLOR_CARD, padx=16, pady=14, relief="flat")
+        self.card1.pack(fill="x", pady=(0, 12))
 
-        tk.Label(card1, text="SELECT SOURCE PDF", font=("Segoe UI", 9, "bold"), bg=COLOR_CARD, fg=COLOR_MUTED).pack(anchor="w")
+        header_split = tk.Frame(self.card1, bg=COLOR_CARD)
+        header_split.pack(fill="x")
+        tk.Label(header_split, text="SELECT SOURCE PDF", font=("Segoe UI", 9, "bold"), bg=COLOR_CARD, fg=COLOR_MUTED).pack(side="left")
+        tk.Label(header_split, text="💡 Drag & drop any PDF file here", font=("Segoe UI", 8), bg=COLOR_CARD, fg=COLOR_ACCENT).pack(side="right")
 
-        row1 = tk.Frame(card1, bg=COLOR_CARD)
-        row1.pack(fill="x", pady=(6, 0))
+        row1 = tk.Frame(self.card1, bg=COLOR_CARD)
+        row1.pack(fill="x", pady=(8, 0))
 
-        self.lbl_split_file = tk.Label(row1, text="No PDF selected yet", font=("Segoe UI", 10), bg=COLOR_CARD, fg=COLOR_TEXT)
+        self.lbl_split_file = tk.Label(row1, text="No PDF selected yet (Drop file here or click Browse)", font=("Segoe UI", 10), bg=COLOR_CARD, fg=COLOR_TEXT)
         self.lbl_split_file.pack(side="left")
 
         btn_browse_split = tk.Button(row1, text="Browse PDF...", command=self.browse_split_file,
@@ -225,16 +239,23 @@ class ModernPDFApp(tk.Tk):
                                   relief="flat", pady=10, cursor="hand2")
         btn_run_split.pack(fill="x")
 
-    def browse_split_file(self):
-        f = filedialog.askopenfilename(filetypes=[("PDF Files", "*.pdf")])
-        if f:
-            self.split_pdf_path = Path(f).resolve()
+    def _load_split_pdf(self, pdf_path: Path):
+        try:
+            self.split_pdf_path = pdf_path.resolve()
             info = PDFEngine.inspect_pdf(self.split_pdf_path)
             self.split_total_pages = info["pages"]
             self.lbl_split_file.config(text=f"{self.split_pdf_path.name}  ({info['pages']} pages • {info['size_formatted']})")
             self.entry_split_ranges.delete(0, "end")
             self.entry_split_ranges.insert(0, f"1-{min(5, info['pages'])}")
-            self.log(f"Loaded: {self.split_pdf_path.name} ({info['pages']} pages)")
+            self.log(f"Loaded: {self.split_pdf_path.name} ({info['pages']} pages)", is_success=True)
+        except Exception as e:
+            self.log(f"Error inspecting PDF: {e}")
+            messagebox.showerror("Error", f"Could not inspect PDF: {e}")
+
+    def browse_split_file(self):
+        f = filedialog.askopenfilename(filetypes=[("PDF Files", "*.pdf")])
+        if f:
+            self._load_split_pdf(Path(f))
 
     def run_split(self):
         if not self.split_pdf_path:
@@ -289,19 +310,21 @@ class ModernPDFApp(tk.Tk):
         tk.Button(tbar, text="Natural Sort (1, 2, 10)", command=self.natural_sort_merge,
                   bg=COLOR_CARD, fg=COLOR_TEXT, font=("Segoe UI", 9), relief="flat", padx=10, pady=4, cursor="hand2").pack(side="left", padx=4)
 
+        tk.Label(tbar, text="💡 Tip: Drag & drop PDF files directly into the list", font=("Segoe UI", 8), bg=COLOR_BG, fg=COLOR_MUTED).pack(side="left", padx=10)
+
         tk.Button(tbar, text="Clear", command=self.clear_merge_files,
                   bg=COLOR_CARD, fg=COLOR_MUTED, font=("Segoe UI", 9), relief="flat", padx=8, pady=4, cursor="hand2").pack(side="right")
 
         # Listbox Frame
-        list_frame = tk.Frame(f, bg=COLOR_CARD, relief="flat", bd=1)
-        list_frame.pack(fill="both", expand=True, pady=(0, 10))
+        self.merge_list_frame = tk.Frame(f, bg=COLOR_CARD, relief="flat", bd=1)
+        self.merge_list_frame.pack(fill="both", expand=True, pady=(0, 10))
 
-        self.merge_listbox = tk.Listbox(list_frame, font=("Segoe UI", 10), bg=COLOR_CARD, fg=COLOR_TEXT,
+        self.merge_listbox = tk.Listbox(self.merge_list_frame, font=("Segoe UI", 10), bg=COLOR_CARD, fg=COLOR_TEXT,
                                         selectbackground=COLOR_ACCENT, selectforeground="#ffffff", relief="flat", bd=6)
         self.merge_listbox.pack(side="left", fill="both", expand=True)
 
         # Reorder buttons side strip
-        side_strip = tk.Frame(list_frame, bg=COLOR_CARD, padx=4)
+        side_strip = tk.Frame(self.merge_list_frame, bg=COLOR_CARD, padx=4)
         side_strip.pack(side="right", fill="y")
         tk.Button(side_strip, text="▲", command=lambda: self.move_merge_item(-1), bg=COLOR_BG, fg=COLOR_TEXT, relief="flat", width=3).pack(pady=(8, 4))
         tk.Button(side_strip, text="▼", command=lambda: self.move_merge_item(1), bg=COLOR_BG, fg=COLOR_TEXT, relief="flat", width=3).pack(pady=4)
@@ -389,12 +412,15 @@ class ModernPDFApp(tk.Tk):
         f = tk.Frame(self.tab_folder, bg=COLOR_BG, padx=16, pady=16)
         f.pack(fill="both", expand=True)
 
-        card = tk.Frame(f, bg=COLOR_CARD, padx=16, pady=16)
-        card.pack(fill="x", pady=(0, 16))
+        self.folder_card = tk.Frame(f, bg=COLOR_CARD, padx=16, pady=16)
+        self.folder_card.pack(fill="x", pady=(0, 16))
 
-        tk.Label(card, text="DIRECTORY TO MERGE", font=("Segoe UI", 9, "bold"), bg=COLOR_CARD, fg=COLOR_MUTED).pack(anchor="w")
+        h_folder = tk.Frame(self.folder_card, bg=COLOR_CARD)
+        h_folder.pack(fill="x")
+        tk.Label(h_folder, text="DIRECTORY TO MERGE", font=("Segoe UI", 9, "bold"), bg=COLOR_CARD, fg=COLOR_MUTED).pack(side="left")
+        tk.Label(h_folder, text="💡 Drag & drop folder or PDF here", font=("Segoe UI", 8), bg=COLOR_CARD, fg=COLOR_ACCENT).pack(side="right")
 
-        r1 = tk.Frame(card, bg=COLOR_CARD)
+        r1 = tk.Frame(self.folder_card, bg=COLOR_CARD)
         r1.pack(fill="x", pady=(8, 12))
 
         self.entry_folder = tk.Entry(r1, font=("Segoe UI", 10), bg=COLOR_BG, fg="#ffffff", relief="flat", bd=6)
@@ -404,8 +430,8 @@ class ModernPDFApp(tk.Tk):
                                  bg=COLOR_ACCENT, fg="#ffffff", font=("Segoe UI", 9, "bold"), relief="flat", padx=12, pady=4, cursor="hand2")
         btn_browse_f.pack(side="right")
 
-        tk.Label(card, text="Output Filename:", font=("Segoe UI", 9), bg=COLOR_CARD, fg=COLOR_TEXT).pack(anchor="w")
-        self.entry_folder_out = tk.Entry(card, font=("Segoe UI", 10), bg=COLOR_BG, fg="#ffffff", relief="flat", bd=6)
+        tk.Label(self.folder_card, text="Output Filename:", font=("Segoe UI", 9), bg=COLOR_CARD, fg=COLOR_TEXT).pack(anchor="w")
+        self.entry_folder_out = tk.Entry(self.folder_card, font=("Segoe UI", 10), bg=COLOR_BG, fg="#ffffff", relief="flat", bd=6)
         self.entry_folder_out.insert(0, "merged_folder.pdf")
         self.entry_folder_out.pack(fill="x", pady=(4, 8))
 
@@ -447,11 +473,12 @@ class ModernPDFApp(tk.Tk):
         f.pack(fill="both", expand=True)
 
         # Top library
-        lib_card = tk.Frame(f, bg=COLOR_CARD, padx=12, pady=10)
-        lib_card.pack(fill="x", pady=(0, 10))
+        self.cross_lib_card = tk.Frame(f, bg=COLOR_CARD, padx=12, pady=10)
+        self.cross_lib_card.pack(fill="x", pady=(0, 10))
 
-        tk.Label(lib_card, text="SOURCE LIBRARY (ALIASES)", font=("Segoe UI", 9, "bold"), bg=COLOR_CARD, fg=COLOR_MUTED).pack(side="left")
-        tk.Button(lib_card, text="+ Add Source PDFs", command=self.add_cross_source,
+        tk.Label(self.cross_lib_card, text="SOURCE LIBRARY (ALIASES)", font=("Segoe UI", 9, "bold"), bg=COLOR_CARD, fg=COLOR_MUTED).pack(side="left")
+        tk.Label(self.cross_lib_card, text="💡 Drag & drop source PDFs directly here", font=("Segoe UI", 8), bg=COLOR_CARD, fg=COLOR_ACCENT).pack(side="left", padx=12)
+        tk.Button(self.cross_lib_card, text="+ Add Source PDFs", command=self.add_cross_source,
                   bg=COLOR_ACCENT, fg="#ffffff", font=("Segoe UI", 8, "bold"), relief="flat", padx=10, pady=2, cursor="hand2").pack(side="right")
 
         self.cross_listbox = tk.Listbox(f, height=4, font=("Segoe UI", 9), bg=COLOR_CARD, fg=COLOR_TEXT, relief="flat", bd=4)
@@ -548,6 +575,147 @@ class ModernPDFApp(tk.Tk):
             self.output_dir = Path(d).resolve()
             self.entry_out_dir.delete(0, "end")
             self.entry_out_dir.insert(0, str(self.output_dir))
+
+    # --- DRAG AND DROP HANDLERS ---
+    def _parse_dropped_paths(self, data: str) -> List[Path]:
+        """Safely parse dropped files from TkinterDnD event data."""
+        if not data:
+            return []
+        try:
+            items = self.tk.splitlist(data)
+        except Exception:
+            items = [data]
+        
+        results = []
+        for item in items:
+            p_str = item.strip().strip('{}').strip('"').strip("'")
+            if p_str:
+                p = Path(p_str).resolve()
+                if p.exists():
+                    results.append(p)
+        return results
+
+    def _on_drag_enter(self, widget, color="#1e2238"):
+        try:
+            widget.config(bg=color)
+        except Exception:
+            pass
+
+    def _on_drag_leave(self, widget, color=COLOR_CARD):
+        try:
+            widget.config(bg=color)
+        except Exception:
+            pass
+
+    def _on_split_drop(self, event):
+        self._on_drag_leave(self.card1, COLOR_CARD)
+        paths = self._parse_dropped_paths(event.data)
+        pdf_files = [p for p in paths if p.is_file() and p.suffix.lower() == ".pdf"]
+        if not pdf_files:
+            self.log("Dropped file is not a PDF.", is_success=False)
+            return
+        self._load_split_pdf(pdf_files[0])
+
+    def _on_merge_drop(self, event):
+        self._on_drag_leave(self.merge_listbox, COLOR_CARD)
+        self._on_drag_leave(self.merge_list_frame, COLOR_CARD)
+        paths = self._parse_dropped_paths(event.data)
+        pdf_files = [p for p in paths if p.is_file() and p.suffix.lower() == ".pdf"]
+        added = 0
+        for p in pdf_files:
+            if p not in self.merge_files_list:
+                self.merge_files_list.append(p)
+                self.merge_listbox.insert("end", f" {p.name}")
+                added += 1
+        if added > 0:
+            self.log(f"Added {added} PDF(s) to merge queue. Total: {len(self.merge_files_list)} file(s).", is_success=True)
+        else:
+            self.log("No new PDF files were added (duplicates or non-PDFs).")
+
+    def _on_folder_drop(self, event):
+        self._on_drag_leave(self.folder_card, COLOR_CARD)
+        paths = self._parse_dropped_paths(event.data)
+        if not paths:
+            return
+        target = paths[0]
+        target_dir = target if target.is_dir() else target.parent
+        self.entry_folder.delete(0, "end")
+        self.entry_folder.insert(0, str(target_dir))
+        pdfs = [x for x in target_dir.iterdir() if x.is_file() and x.suffix.lower() == '.pdf']
+        self.log(f"Selected folder via Drag & Drop: {target_dir.name} ({len(pdfs)} PDF(s) detected).", is_success=True)
+
+    def _on_cross_drop(self, event):
+        self._on_drag_leave(self.cross_listbox, COLOR_CARD)
+        self._on_drag_leave(self.cross_lib_card, COLOR_CARD)
+        paths = self._parse_dropped_paths(event.data)
+        pdf_files = [p for p in paths if p.is_file() and p.suffix.lower() == ".pdf"]
+        added = 0
+        for p in pdf_files:
+            alias = chr(ord('A') + len(self.cross_library))
+            if alias not in self.cross_library:
+                try:
+                    info = PDFEngine.inspect_pdf(p)
+                    self.cross_library[alias] = {
+                        "path": p,
+                        "offset": 0,
+                        "pages": info["pages"]
+                    }
+                    self.cross_listbox.insert("end", f" [{alias}] {p.name} ({info['pages']} pages)")
+                    added += 1
+                except Exception as e:
+                    self.log(f"Failed to inspect {p.name}: {e}")
+        if added > 0:
+            self.log(f"Added {added} source PDF(s) to Cross Library.", is_success=True)
+
+    def _setup_dnd(self):
+        if not HAS_DND:
+            return
+
+        # 1. Split Card Drop Target
+        try:
+            self.drop_target_register(self.card1, DND_FILES)
+            self.dnd_bind(self.card1, '<<DropEnter>>', lambda e: self._on_drag_enter(self.card1, "#1e2238"))
+            self.dnd_bind(self.card1, '<<DropLeave>>', lambda e: self._on_drag_leave(self.card1, COLOR_CARD))
+            self.dnd_bind(self.card1, '<<Drop>>', self._on_split_drop)
+        except Exception:
+            pass
+
+        # 2. Merge Listbox & Frame Drop Targets
+        try:
+            self.drop_target_register(self.merge_listbox, DND_FILES)
+            self.dnd_bind(self.merge_listbox, '<<DropEnter>>', lambda e: self._on_drag_enter(self.merge_listbox, "#1e2238"))
+            self.dnd_bind(self.merge_listbox, '<<DropLeave>>', lambda e: self._on_drag_leave(self.merge_listbox, COLOR_CARD))
+            self.dnd_bind(self.merge_listbox, '<<Drop>>', self._on_merge_drop)
+
+            self.drop_target_register(self.merge_list_frame, DND_FILES)
+            self.dnd_bind(self.merge_list_frame, '<<DropEnter>>', lambda e: self._on_drag_enter(self.merge_list_frame, "#1e2238"))
+            self.dnd_bind(self.merge_list_frame, '<<DropLeave>>', lambda e: self._on_drag_leave(self.merge_list_frame, COLOR_CARD))
+            self.dnd_bind(self.merge_list_frame, '<<Drop>>', self._on_merge_drop)
+        except Exception:
+            pass
+
+        # 3. Folder Card Drop Target
+        try:
+            self.drop_target_register(self.folder_card, DND_FILES)
+            self.dnd_bind(self.folder_card, '<<DropEnter>>', lambda e: self._on_drag_enter(self.folder_card, "#1e2238"))
+            self.dnd_bind(self.folder_card, '<<DropLeave>>', lambda e: self._on_drag_leave(self.folder_card, COLOR_CARD))
+            self.dnd_bind(self.folder_card, '<<Drop>>', self._on_folder_drop)
+        except Exception:
+            pass
+
+        # 4. Cross-PDF Studio Drop Targets
+        try:
+            self.drop_target_register(self.cross_listbox, DND_FILES)
+            self.dnd_bind(self.cross_listbox, '<<DropEnter>>', lambda e: self._on_drag_enter(self.cross_listbox, "#1e2238"))
+            self.dnd_bind(self.cross_listbox, '<<DropLeave>>', lambda e: self._on_drag_leave(self.cross_listbox, COLOR_CARD))
+            self.dnd_bind(self.cross_listbox, '<<Drop>>', self._on_cross_drop)
+
+            self.drop_target_register(self.cross_lib_card, DND_FILES)
+            self.dnd_bind(self.cross_lib_card, '<<DropEnter>>', lambda e: self._on_drag_enter(self.cross_lib_card, "#1e2238"))
+            self.dnd_bind(self.cross_lib_card, '<<DropLeave>>', lambda e: self._on_drag_leave(self.cross_lib_card, COLOR_CARD))
+            self.dnd_bind(self.cross_lib_card, '<<Drop>>', self._on_cross_drop)
+        except Exception:
+            pass
 
     def open_output_folder(self):
         d = Path(self.entry_out_dir.get().strip()).resolve()
