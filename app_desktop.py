@@ -39,6 +39,21 @@ class ModernPDFApp(tk.Tk):
         self.minsize(860, 640)
         self.configure(bg=COLOR_BG)
 
+        # App Icon (Window titlebar & Taskbar)
+        icon_ico = CURRENT_DIR / "assets" / "icon.ico"
+        icon_png = CURRENT_DIR / "assets" / "icon.png"
+        if icon_ico.exists():
+            try:
+                self.iconbitmap(str(icon_ico))
+            except Exception:
+                pass
+        if icon_png.exists():
+            try:
+                self._icon_img = tk.PhotoImage(file=str(icon_png))
+                self.iconphoto(True, self._icon_img)
+            except Exception:
+                pass
+
         # State
         self.split_pdf_path = None
         self.split_total_pages = 0
@@ -544,6 +559,20 @@ class ModernPDFApp(tk.Tk):
             messagebox.showerror("Error", f"Could not open directory: {e}")
 
 def main():
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            # Distinct Windows Taskbar App ID (prevents generic python grouping)
+            app_id = "LocalUtilities.PDFStudioPro.Desktop.3.0"
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+            # High-DPI awareness for crisp rendering
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except Exception:
+                ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
     app = ModernPDFApp()
     app.mainloop()
 
